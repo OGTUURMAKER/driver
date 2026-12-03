@@ -1,0 +1,36 @@
+{
+  "$schema": "https://openapi.vercel.sh/vercel.json",
+  "framework": null,
+  "installCommand": "npm install --omit=dev",
+  "buildCommand": "rm -rf dist && mkdir -p dist && cp -R public dist/public",
+  "outputDirectory": "dist",
+  "regions": ["icn1"],
+  "functions": {
+    "api/index.js": {
+      "includeFiles": "{data/category-upgrade/**,card-quizzes.js,lib/**}",
+      "maxDuration": 30
+    }
+  },
+  "rewrites": [
+    { "source": "/api/:path*", "destination": "/api/index" },
+    { "source": "/", "destination": "/public/index.html" },
+    { "source": "/index.html", "destination": "/public/index.html" },
+    { "source": "/practice", "destination": "/public/practice.html" },
+    { "source": "/category-upgrade", "destination": "/public/category-upgrade.html" },
+    { "source": "/category-upgrade/practice", "destination": "/public/category-upgrade-practice.html" },
+    { "source": "/login", "destination": "/public/login.html" },
+    { "source": "/student", "destination": "/public/student.html" },
+    { "source": "/teacher", "destination": "/public/teacher.html" },
+    { "source": "/quiz", "destination": "/public/quiz.html" }
+  ],
+  "headers": [
+    {
+      "source": "/public/(.*)\\.(png|jpg|jpeg|webp|svg)",
+      "headers": [{ "key": "Cache-Control", "value": "public, max-age=604800" }]
+    },
+    {
+      "source": "/public/(.*)\\.(css|js|json)",
+      "headers": [{ "key": "Cache-Control", "value": "public, max-age=300, must-revalidate" }]
+    }
+  ]
+}

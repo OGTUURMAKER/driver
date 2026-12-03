@@ -16,13 +16,15 @@
     "test:category-upgrade": "node scripts/test-category-upgrade.js",
     "validate:i18n": "node scripts/validate-i18n.js",
     "validate:all": "npm run validate && npm run validate:category-upgrade && npm run validate:i18n",
-    "test": "node scripts/test-category-upgrade.js"
+    "test": "node scripts/test-category-upgrade.js",
+    "migrate:mongo-to-supabase": "node scripts/migrate-mongo-to-supabase.js"
   },
   "license": "MIT",
   "devDependencies": {
+    "mongodb": "^7.9.1",
     "sharp": "^0.35.1"
   },
   "dependencies": {
-    "mongodb": "^7.3.0"
+    "pg": "^8.23.1"
   }
 }

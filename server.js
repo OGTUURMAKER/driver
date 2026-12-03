@@ -9,12 +9,6 @@ const DATA_DIR = process.env.DATA_DIR
   ? path.resolve(process.env.DATA_DIR)
   : path.join(__dirname, "data");
 const DATA_FILE = path.join(DATA_DIR, "store.json");
-// When MONGODB_URI is set the store is persisted to MongoDB (works on hosts
-// with no persistent disk, e.g. Render free tier). Otherwise it falls back to
-// the local JSON file — handy for offline development.
-const MONGODB_URI = process.env.MONGODB_URI || "";
-const MONGODB_DB = process.env.MONGODB_DB || "driving_test";
-const STORE_DOC_ID = "store";
 const PUBLIC_DIR = path.join(__dirname, "public");
 const ACCESS_DURATION_DAYS = 30;
 const MAX_ACTIVITY_LOG_ITEMS = 100;
@@ -1454,15 +1448,20 @@ function studentStatus(student) {
 }
 
 // ---------- Storage layer ----------
-// The whole store lives in a single in-memory object (`memoryStore`) so the
-// request handlers stay fully synchronous. `saveStore` persists that object to
-// the active backend: MongoDB (one document) or the local JSON file.
+// Handlers work on one plain store object: loadStore() returns it and
+// saveStore() marks it for persisting. Two backends:
+//  - Postgres (Supabase) when DATABASE_URL is set. Used on Vercel: every API
+//    request loads the store into its own request context and changed rows are
+//    written back before the response is sent (see lib/pg-store.js).
+//  - A local JSON file otherwise — handy for offline development.
+
+const { AsyncLocalStorage } = require("async_hooks");
+const DATABASE_URL = process.env.DATABASE_URL || "";
+const requestContext = new AsyncLocalStorage();
+let pgStore = null;
 
 let memoryStore = null;
-let storageBackend = "file";
-let mongoCollection = null;
-let mongoWriteInFlight = false;
-let mongoWritePending = false;
+let storageBackend = DATABASE_URL ? "postgres" : "file";
 
 function normalizeStore(data) {
   const store = data && typeof data === "object" ? data : {};
@@ -1476,22 +1475,16 @@ function emptyStore() {
   return { students: [], sessions: [], teacherSessions: [] };
 }
 
-async function initStore() {
-  if (MONGODB_URI) {
-    const { MongoClient } = require("mongodb");
-    const client = new MongoClient(MONGODB_URI, { serverSelectionTimeoutMS: 15000 });
-    await client.connect();
-    mongoCollection = client.db(MONGODB_DB).collection("appstore");
-    const doc = await mongoCollection.findOne({ _id: STORE_DOC_ID });
-    if (doc) {
-      const { _id, ...data } = doc;
-      memoryStore = normalizeStore(data);
-    } else {
-      memoryStore = normalizeStore(emptyStore());
-      await mongoCollection.insertOne({ _id: STORE_DOC_ID, ...memoryStore });
-    }
-    storageBackend = "mongo";
-    console.log(`Storage: MongoDB (db "${MONGODB_DB}")`);
+let initPromise = null;
+function initStore() {
+  if (!initPromise) initPromise = doInitStore();
+  return initPromise;
+}
+
+async function doInitStore() {
+  if (storageBackend === "postgres") {
+    pgStore = require("./lib/pg-store");
+    console.log("Storage: Postgres (DATABASE_URL)");
     return;
   }
 
@@ -1503,47 +1496,80 @@ async function initStore() {
     memoryStore = normalizeStore(emptyStore());
     fs.writeFileSync(DATA_FILE, JSON.stringify(memoryStore, null, 2));
   }
-  storageBackend = "file";
   console.log(`Storage: JSON file (${DATA_FILE})`);
-  if (process.env.NODE_ENV === "production") {
+  if (process.env.NODE_ENV === "production" || process.env.VERCEL) {
     console.warn(
-      "WARNING: running without MONGODB_URI — data will NOT survive a restart on an ephemeral host."
+      "WARNING: running without DATABASE_URL — data will NOT survive a restart on an ephemeral host."
     );
   }
 }
 
-// Coalesced MongoDB writes: never run two replaceOne calls at once, and if a
-// save arrives mid-write, schedule exactly one more flush afterwards.
-function flushMongo() {
-  if (mongoWriteInFlight) {
-    mongoWritePending = true;
-    return;
-  }
-  mongoWriteInFlight = true;
-  mongoCollection
-    .replaceOne({ _id: STORE_DOC_ID }, { _id: STORE_DOC_ID, ...memoryStore }, { upsert: true })
-    .catch((err) => console.error("MongoDB persist failed:", err.message))
-    .finally(() => {
-      mongoWriteInFlight = false;
-      if (mongoWritePending) {
-        mongoWritePending = false;
-        flushMongo();
-      }
-    });
-}
-
 function loadStore() {
+  if (storageBackend === "postgres") {
+    const ctx = requestContext.getStore();
+    if (!ctx) throw new Error("loadStore() called outside a request context");
+    return ctx.store;
+  }
   return memoryStore;
 }
 
 function saveStore(data) {
+  if (storageBackend === "postgres") {
+    const ctx = requestContext.getStore();
+    if (ctx) ctx.dirty = true;
+    return;
+  }
   // Handlers always pass the singleton, but guard against a stray copy.
   if (data && data !== memoryStore) memoryStore = data;
-  if (storageBackend === "mongo") {
-    flushMongo();
-  } else {
-    fs.writeFileSync(DATA_FILE, JSON.stringify(memoryStore, null, 2));
-  }
+  fs.writeFileSync(DATA_FILE, JSON.stringify(memoryStore, null, 2));
+}
+
+/**
+ * Runs `handler` with a per-request store (Postgres backend). The response is
+ * held back until changed rows are committed, so a client never sees "saved"
+ * for data that failed to persist.
+ */
+async function runWithStore(req, res, handler) {
+  if (storageBackend !== "postgres") return handler(req, res);
+
+  const store = normalizeStore(await pgStore.loadAll(DATABASE_URL));
+  const ctx = { store, snapshot: pgStore.snapshotOf(store), dirty: false };
+
+  const originalWriteHead = res.writeHead.bind(res);
+  const originalEnd = res.end.bind(res);
+  let pendingHead = null;
+  let ending = false;
+  res.writeHead = (...args) => {
+    pendingHead = args;
+    return res;
+  };
+  res.end = (...args) => {
+    if (ending) return res;
+    ending = true;
+    const finish = () => {
+      if (pendingHead) originalWriteHead(...pendingHead);
+      originalEnd(...args);
+    };
+    if (!ctx.dirty) {
+      finish();
+      return res;
+    }
+    pgStore
+      .persistChanges(DATABASE_URL, ctx.store, ctx.snapshot)
+      .then(finish)
+      .catch((err) => {
+        console.error("Postgres persist failed:", err.message);
+        const body = JSON.stringify({ error: "Мэдээлэл хадгалахад алдаа гарлаа. Дахин оролдоно уу." });
+        originalWriteHead(500, {
+          "Content-Type": "application/json; charset=utf-8",
+          "Content-Length": Buffer.byteLength(body)
+        });
+        originalEnd(body);
+      });
+    return res;
+  };
+
+  return requestContext.run(ctx, () => handler(req, res));
 }
 
 function pruneExpiredAccess(data) {
@@ -1982,7 +2008,7 @@ function toTeacherStudentView(student, store) {
   };
 }
 
-const server = http.createServer(async (req, res) => {
+async function handleRequest(req, res) {
   const url = new URL(req.url, `http://${req.headers.host}`);
   const pathname = url.pathname;
 
@@ -2033,6 +2059,11 @@ const server = http.createServer(async (req, res) => {
       return;
     }
     sendFile(res, filePath);
+    return;
+  }
+
+  if (!pathname.startsWith("/api/")) {
+    sendJson(res, 404, { error: "Not found" });
     return;
   }
 
@@ -2886,15 +2917,37 @@ const server = http.createServer(async (req, res) => {
   }
 
   sendJson(res, 404, { error: "Not found" });
-});
+}
 
-initStore()
-  .then(() => {
-    server.listen(PORT, () => {
-      console.log(`Driving test app is running on http://localhost:${PORT}`);
+/** Entry point shared by the local server and the Vercel function (api/index.js). */
+async function app(req, res) {
+  try {
+    await initStore();
+    const pathname = new URL(req.url, "http://localhost").pathname;
+    if (pathname.startsWith("/api/")) {
+      await runWithStore(req, res, handleRequest);
+    } else {
+      await handleRequest(req, res);
+    }
+  } catch (err) {
+    console.error("Request failed:", err);
+    if (!res.headersSent) {
+      sendJson(res, 500, { error: "Серверийн алдаа гарлаа." });
+    }
+  }
+}
+
+module.exports = app;
+
+if (require.main === module) {
+  initStore()
+    .then(() => {
+      http.createServer(app).listen(PORT, () => {
+        console.log(`Driving test app is running on http://localhost:${PORT}`);
+      });
+    })
+    .catch((err) => {
+      console.error("Failed to initialise storage:", err.message);
+      process.exit(1);
     });
-  })
-  .catch((err) => {
-    console.error("Failed to initialise storage:", err.message);
-    process.exit(1);
-  });
+}

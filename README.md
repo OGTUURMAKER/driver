@@ -39,58 +39,35 @@ TEACHER_PASSWORD=my-secret-password npm start
 PORT=3050 npm start
 ```
 
-## Public URL болгох хамгийн зөв хувилбар
+## Production: Vercel + Supabase
 
-Энэ app нь өгөгдлөө файлд хадгалдаг тул `persistent disk`-тэй hosting хэрэгтэй.
+- App нь Vercel дээр ажиллана: `/api/*` → `api/index.js` (serverless function),
+  хуудас болон `/public/*` файлуудыг Vercel CDN шууд өгнө (`vercel.json`).
+- Өгөгдөл Supabase Postgres-д хадгалагдана: `students`, `sessions`,
+  `teacher_sessions` хүснэгт (`supabase/migrations/`). Мөр бүр JSON (`data`).
+- `DATABASE_URL` тохируулаагүй үед локал `data/store.json` файлыг ашиглана.
 
-Энэ repo дотор Render-д зориулсан [render.yaml](/Users/dudubn/Documents/New project 2/render.yaml) бэлэн байгаа.
-
-### Render дээр deploy хийх алхам
-
-1. GitHub дээр шинэ private repository үүсгэ.
-2. Энэ төслийг GitHub руу push хий.
-3. [Render Dashboard](https://dashboard.render.com/) руу ор.
-4. `New` → `Blueprint` сонго.
-5. GitHub repo-оо холбо.
-6. Render `render.yaml`-ийг автоматаар уншаад web service + disk үүсгэнэ.
-7. `TEACHER_PASSWORD` environment variable дээр өөрийн жинхэнэ нууц үгийг оруул.
-8. Deploy хий.
-9. Deploy дуусмагц Render танд `https://...onrender.com` public URL өгнө.
-
-## Render дээр гараар хийх хувилбар
-
-Хэрэв Blueprint биш гараар хийх бол:
-
-1. `New` → `Web Service`
-2. Repo-оо сонго
-3. Дараах утгуудыг өг:
+Vercel environment variables:
 
 ```text
-Runtime: Node
-Build Command: npm install
-Start Command: npm start
-```
-
-4. Environment Variables:
-
-```text
+DATABASE_URL=postgres://...pooler.supabase.com:6543/postgres   # Supabase → Connect → Transaction pooler
 TEACHER_PASSWORD=өөрийн-нууц-үг
-DATA_DIR=/opt/render/project/src/data
 ```
 
-5. `Disks` хэсэгт persistent disk нэм:
+### MongoDB Atlas (хуучин Render) → Supabase шилжүүлэх
 
-```text
-Mount Path: /opt/render/project/src/data
-Size: 1 GB
+`.env` файлд `MONGODB_URI` болон `DATABASE_URL`-аа бичээд:
+
+```bash
+npm run migrate:mongo-to-supabase            # dry run: тоо + backups/ руу нөөц
+npm run migrate:mongo-to-supabase -- --write # Supabase руу хуулах + шалгах
 ```
 
-6. Deploy хий.
+Дахин ажиллуулахад аюулгүй (id-аар upsert хийнэ).
 
 ## Маш чухал анхаарах зүйл
 
-- `data/store.json`-ийг public repo руу push хийхгүй байх нь зөв. Тиймээс `.gitignore`-д оруулсан.
-- Render дээр disk залгахгүй бол сурагчийн ID, progress, activity бүгд deploy/restart хийхэд устна.
+- `.env`, `data/store.json`, `backups/` нь git руу орохгүй (`.gitignore`).
 - Public болгосны дараа багшийн нууц үгийг заавал соль.
 
 ## GitHub руу push хийх жишээ

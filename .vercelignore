@@ -1,0 +1,16 @@
+node_modules
+dist
+data/store.json
+data-source
+test_images
+manual-review
+scripts
+*.py
+ocr
+ocr.swift
+scraped_data*.json
+quiz_data_40cards.json
+cards_data*.json
+all_questions.txt
+.env
+.env.*

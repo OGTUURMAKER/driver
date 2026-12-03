@@ -5,3 +5,7 @@ data/store.json
 
 # Local manual-review package for the category-upgrade answer key (not needed by the app)
 manual-review/
+dist/
+.vercel/
+.env*
+backups/
