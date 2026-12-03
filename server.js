@@ -4,7 +4,10 @@ const path = require("path");
 const crypto = require("crypto");
 
 const PORT = process.env.PORT || 3030;
-const TEACHER_PASSWORD = process.env.TEACHER_PASSWORD || "teacher123";
+// The "teacher123" fallback is for local development only: on a hosted
+// deployment a missing TEACHER_PASSWORD disables teacher login instead.
+const IS_HOSTED = Boolean(process.env.VERCEL) || process.env.NODE_ENV === "production";
+const TEACHER_PASSWORD = process.env.TEACHER_PASSWORD || (IS_HOSTED ? "" : "teacher123");
 const DATA_DIR = process.env.DATA_DIR
   ? path.resolve(process.env.DATA_DIR)
   : path.join(__dirname, "data");
@@ -2074,7 +2077,7 @@ async function handleRequest(req, res) {
   if (req.method === "POST" && pathname === "/api/teacher/login") {
     try {
       const body = await parseRequestBody(req);
-      if (body.password !== TEACHER_PASSWORD) {
+      if (!TEACHER_PASSWORD || body.password !== TEACHER_PASSWORD) {
         sendJson(res, 401, { error: "Нууц үг буруу байна." });
         return;
       }

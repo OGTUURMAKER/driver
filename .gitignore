@@ -9,3 +9,5 @@ dist/
 .vercel/
 .env*
 backups/
+supabase/.temp/
+.vercel
